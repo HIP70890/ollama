@@ -53,6 +53,29 @@ How it is built:
    - all shared libraries resolve;
    - the Ollama version matches.
 
+## Tests
+
+`gfx906/tests/` holds scripts that test a running server on a gfx906 card.
+They need Python 3 and nothing else, and take the server as `--url`
+(default `http://localhost:11434`). All of them fix `temperature` 0 and a
+seed, and stop with an error if the model is not entirely in VRAM.
+
+| Script | What it does |
+|---|---|
+| `check.py MODEL [--image assets/chart.png]` | Model fully on the GPU, structured output by JSON schema, a tool call and, with `--image`, image input |
+| `bench.py MODEL [--ctx 4096,16384,32768] [--parallel N]` | Read and write speed and time to first token per context size; the first run does not count |
+| `soak.py MODEL --minutes N [--log FILE]` | Sustained load with a fixed set of prompts. The same prompt must give the same text every time; a different text is reported as a mismatch (exit code 3) |
+
+`soak.py` is meant for a memory and cooling test: pick a model that nearly
+fills the VRAM and let it run for hours. Watch temperatures and the kernel
+log alongside; the script does not read them. Ending the script (Ctrl-C or
+SIGTERM) closes the connection, which stops the generation on the server.
+Run a short `soak.py` on a cool card first to see whether the backend
+repeats its output at all before reading mismatches as errors.
+
+Unit tests of the helpers: `python3 -m unittest discover -s gfx906/tests`.
+`assets/make_chart.py` rebuilds the test image.
+
 ## Updating to a new Ollama release
 
 1. Sync `main` with upstream and fetch the tags.

@@ -23,6 +23,8 @@ on:
         default: false
   push:
     branches: [gfx906/build]
+    # The test scripts are not part of the image
+    paths-ignore: ['gfx906/tests/**']
 
 permissions:
   contents: read
