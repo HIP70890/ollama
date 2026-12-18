@@ -30,10 +30,16 @@ class Rates(unittest.TestCase):
 
 class Cache(unittest.TestCase):
     def test_from_cache(self):
-        first = 1.07e9  # 1750 tokens read in 1.07 s
-        self.assertFalse(soak.from_cache({"prompt_eval_duration": 1.07e9}, first))
-        self.assertFalse(soak.from_cache({"prompt_eval_duration": 0.9e9}, first))
-        self.assertTrue(soak.from_cache({"prompt_eval_duration": 13e6}, first))
+        fresh = 3.6e9 / 1712  # a fresh evaluation: 1712 tokens in 3.6 s
+
+        def r(seconds):
+            return {"prompt_eval_count": 1712, "prompt_eval_duration": seconds * 1e9}
+
+        self.assertFalse(soak.from_cache(r(3.6), fresh))
+        self.assertFalse(soak.from_cache(r(2.9), fresh))
+        self.assertTrue(soak.from_cache(r(0.6), fresh))    # restored from a checkpoint
+        self.assertTrue(soak.from_cache(r(0.013), fresh))  # restored entirely
+        self.assertFalse(soak.from_cache({}, fresh))
 
 
 class Filler(unittest.TestCase):

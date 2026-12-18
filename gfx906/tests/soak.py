@@ -6,9 +6,12 @@ and a fixed seed the same prompt must give the same text every time; a
 different text counts as a mismatch (a sign of computation or memory errors,
 if the backend is repeatable at all: establish that with a short run first).
 
-The server keeps evaluated prompts in a cache. An answer that continues from
-the cache may differ from one after a fresh evaluation without any error, so
-the two cases are compared separately ("cached" in the log).
+The server keeps evaluated prompts in a cache and may restore a prompt from
+it, fully or from a checkpoint. An answer that continues from restored state
+may differ from one after a fresh evaluation without any error, so the two
+cases are compared separately ("cached" in the log). A warm-up request with
+a prompt that cannot be in the cache measures the speed of a fresh
+evaluation first. The log holds the start of each answer's SHA-256.
 
     python3 soak.py MODEL --minutes 10 [--url URL] [--log FILE.jsonl]
 
@@ -36,10 +39,14 @@ def _stop(signum, frame):
     raise Stop
 
 
-def from_cache(r, first_ns):
-    """True if the server restored this prompt from its cache: it reports the
-    full token count, but took a fraction of the first evaluation's time."""
-    return r.get("prompt_eval_duration", 0) < 0.1 * first_ns
+def from_cache(r, fresh_ns_per_token):
+    """True if the server restored this prompt from its cache, fully or from
+    a checkpoint: it reports the full token count, but needed less than half
+    the time per token of a fresh evaluation."""
+    count = r.get("prompt_eval_count") or 0
+    if not count or not fresh_ns_per_token:
+        return False
+    return r.get("prompt_eval_duration", 0) / count < 0.5 * fresh_ns_per_token
 
 
 def prompts(count, tokens):
@@ -69,7 +76,7 @@ def main(argv=None):
     signal.signal(signal.SIGINT, _stop)
     options = common.SAMPLING | {"num_ctx": args.num_ctx, "num_predict": args.num_predict}
     todo = prompts(args.prompts, args.prompt_tokens)
-    reference, first_ns, speeds = {}, {}, []
+    reference, speeds = {}, []
     requests = mismatches = 0
     ended, error, gpu = "time", None, None
     log = open(args.log, "a", encoding="utf-8") if args.log else None
@@ -79,13 +86,19 @@ def main(argv=None):
         gpu = common.require_full_gpu(args.url, args.model)
         print(f"{args.model}: {gpu['vram_gib']} GiB in VRAM, context {args.num_ctx}",
               flush=True)
+        # Never seen before, so certainly evaluated afresh; not part of the count
+        warm = common.stream_generate(args.url, {
+            "model": args.model, "think": False,
+            "prompt": f"Warm-up {time.time_ns()}. {common.filler_prompt(args.prompt_tokens)}",
+            "options": options | {"num_predict": 16}})
+        fresh = warm.get("prompt_eval_duration", 0) / max(warm.get("prompt_eval_count") or 1, 1)
         while time.monotonic() - start < args.minutes * 60:
             index = requests % len(todo)
             r = common.stream_generate(args.url, {
                 "model": args.model, "prompt": todo[index], "think": False,
                 "options": options})
             digest = hashlib.sha256(r["text"].encode()).hexdigest()
-            cached = from_cache(r, first_ns.setdefault(index, r.get("prompt_eval_duration", 0)))
+            cached = from_cache(r, fresh)
             match = reference.setdefault((index, cached), digest) == digest
             requests += 1
             mismatches += not match
@@ -93,7 +106,7 @@ def main(argv=None):
             if rate["gen_tps"]:
                 speeds.append(rate["gen_tps"])
             entry = {"t": round(time.monotonic() - start, 1), "prompt": index,
-                     "cached": cached, "match": match} | rate
+                     "cached": cached, "match": match, "sha": digest[:12]} | rate
             line = json.dumps(entry)
             print(line, flush=True)
             if log:
